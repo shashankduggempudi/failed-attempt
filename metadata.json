@@ -1,0 +1,6 @@
+{
+  "name": "Apex Telemetry — Formula 1 Analyzer & Race Simulator",
+  "description": "Comprehensive Formula 1 historical archive (1950–present), telemetry-derived driver pace analyzer, constructor and car model comparator, and 24-grid race simulator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

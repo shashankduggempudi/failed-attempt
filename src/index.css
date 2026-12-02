@@ -1,0 +1,83 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #f7f8fa;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f3f7;
+  --border-subtle: #e2e6ee;
+  --border-strong: #cdd4e0;
+  --text-ink: #11151d;
+  --text-muted: #525d70;
+  --text-subtle: #737f94;
+
+  --team-accent: #e10600;
+  --team-accent-soft: rgba(225, 6, 0, 0.1);
+  --team-accent-border: rgba(225, 6, 0, 0.28);
+  --team-accent-fg: #ffffff;
+}
+
+.dark {
+  --bg-canvas: #0b0d12;
+  --bg-surface: #12161f;
+  --bg-elevated: #181d29;
+  --border-subtle: #232a38;
+  --border-strong: #323b4e;
+  --text-ink: #f1f4f9;
+  --text-muted: #9aa5b8;
+  --text-subtle: #6e7a90;
+
+  --team-accent-soft: color-mix(in srgb, var(--team-accent) 16%, transparent);
+  --team-accent-border: color-mix(in srgb, var(--team-accent) 38%, transparent);
+}
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-ink: var(--text-ink);
+  --color-muted: var(--text-muted);
+  --color-subtle: var(--text-subtle);
+  --color-accent: var(--team-accent);
+
+  --font-display: "Outfit", system-ui, -apple-system, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-subtle);
+}
