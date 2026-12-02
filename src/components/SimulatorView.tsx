@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -42,12 +42,12 @@ const COMPOUND_TEXT: Record<string, string> = {
   WET: 'W',
 };
 
-const COMPOUND_COLOR: Record<string, string> = {
-  SOFT: '#ef4444',
-  MEDIUM: '#eab308',
-  HARD: '#e2e8f0',
-  INTER: '#22c55e',
-  WET: '#3b82f6',
+const COMPOUND_CLASS: Record<string, string> = {
+  SOFT: 'text-red-600 dark:text-red-400',
+  MEDIUM: 'text-amber-600 dark:text-amber-400',
+  HARD: 'text-slate-700 dark:text-slate-200',
+  INTER: 'text-emerald-600 dark:text-emerald-400',
+  WET: 'text-blue-600 dark:text-blue-400',
 };
 
 export function SimulatorView({
@@ -55,7 +55,11 @@ export function SimulatorView({
   onConsumeInjectedDriver,
   onSelectDriver,
 }: SimulatorViewProps) {
-  const [simMode, setSimMode] = useState<'upcoming' | 'custom'>('upcoming');
+  const [simMode, setSimMode] = useState<'upcoming' | 'custom'>(
+    injectedDriver ? 'custom' : 'upcoming'
+  );
+  const simModeRef = useRef<'upcoming' | 'custom'>(simMode);
+  simModeRef.current = simMode;
   const [upcoming, setUpcoming] = useState<UpcomingRaceBundle | null>(null);
   const [loadingUpcoming, setLoadingUpcoming] = useState(true);
 
@@ -92,30 +96,43 @@ export function SimulatorView({
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 2 | 4>(2);
 
   useEffect(() => {
+    let cancelled = false;
     f1Api
       .getUpcomingRace()
       .then((bundle) => {
+        if (cancelled) return;
         setUpcoming(bundle);
         setLoadingUpcoming(false);
-        if (simMode === 'upcoming') {
+        if (simModeRef.current === 'upcoming') {
           applyUpcomingBundle(bundle, 20261206);
         }
       })
-      .catch(() => setLoadingUpcoming(false));
+      .catch(() => {
+        if (!cancelled) setLoadingUpcoming(false);
+      });
 
     f1Api
       .getAllDrivers()
-      .then((r) => setAllDrivers(r.drivers))
+      .then((r) => {
+        if (!cancelled) setAllDrivers(r.drivers);
+      })
       .catch(() => undefined);
     f1Api
       .getAllConstructors()
-      .then((r) => setAllConstructors(r.constructors))
+      .then((r) => {
+        if (!cancelled) setAllConstructors(r.constructors);
+      })
       .catch(() => undefined);
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Handle driver sent from Driver Profile -> "Simulate in Custom Race"
   useEffect(() => {
     if (!injectedDriver) return;
+    simModeRef.current = 'custom';
     setSimMode('custom');
     const latestSeason = injectedDriver.seasons[0];
     const cId = latestSeason?.constructorIds[0] || 'ferrari';
@@ -144,14 +161,15 @@ export function SimulatorView({
     };
 
     setEntries((prev) => {
-      const filtered = prev.filter((e) => e.driverId !== newEntry.driverId);
-      const next = [newEntry, ...filtered].slice(0, 24).map((e, i) => ({
+      const base = prev.length > 0 ? prev : SIM_PRESETS[0].entries;
+      const filtered = base.filter((e) => e.driverId !== newEntry.driverId);
+      return [newEntry, ...filtered].slice(0, 24).map((e, i) => ({
         ...e,
         gridPosition: i + 1,
       }));
-      return next;
     });
     setRaceName('Custom Cross-Era Grand Prix');
+    setSimResult(null);
     onConsumeInjectedDriver();
   }, [injectedDriver, onConsumeInjectedDriver]);
 
@@ -159,8 +177,11 @@ export function SimulatorView({
     setRaceName(`${bundle.season} ${bundle.race.raceName}`);
     setCircuitId(bundle.circuit.circuitId);
     setLaps(bundle.circuit.laps);
+    setRainChangeLap(Math.max(6, Math.round(bundle.circuit.laps * 0.38)));
     setWeather(bundle.forecast.weather);
     setTrackTempC(bundle.forecast.trackTempC);
+    setTyreDegMultiplier(1.0);
+    setSafetyCarProbMultiplier(1.0);
     setEqualMachinery(false);
     setGridOrderMode('qualifying');
     setEntries(bundle.gridEntries);
@@ -304,9 +325,10 @@ export function SimulatorView({
   };
 
   const handleUpdateSlotCar = (slotId: string, constructorId: string, carYear: number) => {
+    const safeYear = Number.isFinite(carYear) ? Math.max(1950, Math.min(2026, Math.round(carYear))) : 2024;
     const ctor = allConstructors.find((c) => c.constructorId === constructorId);
     const cName = ctor?.name || constructorId;
-    const carInfo = getCarModelInfo(constructorId, cName, carYear);
+    const carInfo = getCarModelInfo(constructorId, cName, safeYear);
     setEntries((prev) =>
       prev.map((e) =>
         e.slotId === slotId
@@ -314,7 +336,7 @@ export function SimulatorView({
               ...e,
               constructorId,
               constructorName: cName,
-              carSeason: carYear,
+              carSeason: safeYear,
               carModel: carInfo.model,
               carColor: getTeamPalette(constructorId, cName).accent,
             }
@@ -324,18 +346,21 @@ export function SimulatorView({
   };
 
   const handleUpdateSlotDriverSeason = (slotId: string, newSeason: number) => {
+    const safeSeason = Number.isFinite(newSeason) ? Math.max(1950, Math.min(2026, Math.round(newSeason))) : 2024;
     setEntries((prev) =>
-      prev.map((e) =>
-        e.slotId === slotId
-          ? {
-              ...e,
-              driverSeason: newSeason,
-              driverPaceDelta: Number(
-                (e.driverPaceDelta + stableSignedUnit(`${e.driverId}-${newSeason}`) * 0.04).toFixed(3)
-              ),
-            }
-          : e
-      )
+      prev.map((e) => {
+        if (e.slotId !== slotId) return e;
+        const deltaShift =
+          (stableSignedUnit(`${e.driverId}-${safeSeason}`) -
+            stableSignedUnit(`${e.driverId}-${e.driverSeason}`)) *
+          0.04;
+        const nextPace = Math.max(-0.85, Math.min(1.2, e.driverPaceDelta + deltaShift));
+        return {
+          ...e,
+          driverSeason: safeSeason,
+          driverPaceDelta: Number(nextPace.toFixed(3)),
+        };
+      })
     );
   };
 
@@ -516,7 +541,10 @@ export function SimulatorView({
                       min={10}
                       max={55}
                       value={trackTempC}
-                      onChange={(e) => setTrackTempC(Number(e.target.value))}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) setTrackTempC(Math.max(10, Math.min(55, v)));
+                      }}
                       className="w-full h-9 px-2.5 rounded-md bg-elevated border border-line text-xs font-mono text-ink"
                     />
                   </div>
@@ -625,7 +653,13 @@ export function SimulatorView({
                       min={10}
                       max={85}
                       value={laps}
-                      onChange={(e) => setLaps(Math.max(10, Math.min(85, Number(e.target.value))))}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (!Number.isFinite(v)) return;
+                        const clamped = Math.max(10, Math.min(85, Math.round(v)));
+                        setLaps(clamped);
+                        setRainChangeLap((prev) => Math.max(4, Math.min(Math.max(8, clamped - 8), prev)));
+                      }}
                       className="w-full h-9 px-2.5 rounded-md bg-elevated border border-line text-xs font-mono text-ink"
                     />
                   </div>
@@ -642,7 +676,7 @@ export function SimulatorView({
                       type="range"
                       min={4}
                       max={Math.max(8, laps - 8)}
-                      value={rainChangeLap}
+                      value={Math.min(rainChangeLap, Math.max(8, laps - 8))}
                       onChange={(e) => setRainChangeLap(Number(e.target.value))}
                       className="w-full accent-[var(--team-accent)]"
                     />
@@ -660,7 +694,10 @@ export function SimulatorView({
                       min={10}
                       max={55}
                       value={trackTempC}
-                      onChange={(e) => setTrackTempC(Number(e.target.value))}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v)) setTrackTempC(Math.max(10, Math.min(55, v)));
+                      }}
                       className="w-full h-9 px-2.5 rounded-md bg-elevated border border-line text-xs font-mono text-ink"
                     />
                   </div>
@@ -1153,8 +1190,7 @@ export function SimulatorView({
                                   />
                                   <span className="font-semibold text-ink">{st.code}</span>
                                   <span
-                                    className="text-[10px] font-bold"
-                                    style={{ color: COMPOUND_COLOR[st.compound] || '#94a3b8' }}
+                                    className={`text-[10px] font-bold ${COMPOUND_CLASS[st.compound] || 'text-muted'}`}
                                     title={`${st.compound} (${st.tyreAge} laps old)`}
                                   >
                                     {COMPOUND_TEXT[st.compound]}
@@ -1277,8 +1313,7 @@ export function SimulatorView({
                                 {r.stints.map((c, i) => (
                                   <span
                                     key={i}
-                                    className="font-semibold"
-                                    style={{ color: COMPOUND_COLOR[c] || '#94a3b8' }}
+                                    className={`font-semibold ${COMPOUND_CLASS[c] || 'text-muted'}`}
                                   >
                                     {COMPOUND_TEXT[c]}
                                     {i < r.stints.length - 1 ? '→' : ''}

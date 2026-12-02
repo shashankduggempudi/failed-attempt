@@ -33,6 +33,8 @@ test('simulateRace handles full 24-car grid deterministically with identical see
   assert.equal(run1.results[0].totalTimeSec, run2.results[0].totalTimeSec);
   assert.equal(run1.results[0].gapText, 'Winner');
   assert.equal(run1.results[0].points, 25);
+  assert.ok(run1.results[0].winProbabilityPct > 0);
+  assert.ok(run1.results[0].podiumProbabilityPct > 0);
   assert.ok(run1.fastestLap.timeSec > 70 && run1.fastestLap.timeSec < 160);
 });
 
@@ -269,4 +271,115 @@ test('computeProjectedFinalStandings aggregates constructor points in custom rac
   const totalConstructorPts = standings.constructors.reduce((s, c) => s + c.finalPoints, 0);
   assert.equal(totalConstructorPts, totalDriverPts);
   assert.ok(standings.constructors[0].finalPoints >= standings.constructors[1].finalPoints);
+});
+
+test('simulateRace does not apply phantom dirty-air drag when cars are separated by multiple seconds', () => {
+  // Two identical-pace cars separated by a slower P1 car shouldn't suffer phantom traffic drag
+  // once separated by >2s; compare a clean 1-car run vs a 2-car run where P1 is 1.5s/lap faster
+  // so P2 is always >1.5s behind and should experience virtually no dirty-air penalty after lap 2.
+  const fastLeader = {
+    slotId: 'p1',
+    driverId: 'leader',
+    driverName: 'Fast Leader',
+    code: 'LDR',
+    driverSeason: 2024,
+    driverPaceDelta: -1.5,
+    wetSkillDelta: 0,
+    consistency: 100,
+    constructorId: 'red_bull',
+    constructorName: 'Red Bull',
+    carSeason: 2024,
+    carModel: 'Red Bull RB20',
+    carPaceDelta: -1.0,
+    carReliability: 100,
+    carTyrePreservation: 95,
+    carColor: '#3671C6',
+    gridPosition: 1,
+  };
+  const trailingCar = {
+    slotId: 'p2',
+    driverId: 'trailer',
+    driverName: 'Clean Air Chaser',
+    code: 'CHS',
+    driverSeason: 2024,
+    driverPaceDelta: 0.4,
+    wetSkillDelta: 0,
+    consistency: 100,
+    constructorId: 'haas',
+    constructorName: 'Haas',
+    carSeason: 2024,
+    carModel: 'Haas VF-24',
+    carPaceDelta: 0.6,
+    carReliability: 100,
+    carTyrePreservation: 95,
+    carColor: '#B6BABD',
+    gridPosition: 2,
+  };
+
+  const soloRun = simulateRace({
+    mode: 'custom',
+    raceName: 'Solo Benchmark',
+    circuitId: 'monaco', // high overtakingDifficulty (0.94) would amplify any phantom dirty-air bug
+    laps: 15,
+    weather: 'dry',
+    trackTempC: 26,
+    tyreDegMultiplier: 0.5,
+    safetyCarProbMultiplier: 0,
+    equalMachinery: false,
+    gridOrderMode: 'custom',
+    seed: 7777,
+    entries: [{ ...trailingCar, gridPosition: 1 }],
+  });
+
+  const twoCarRun = simulateRace({
+    mode: 'custom',
+    raceName: 'Two-Car Separation Test',
+    circuitId: 'monaco',
+    laps: 15,
+    weather: 'dry',
+    trackTempC: 26,
+    tyreDegMultiplier: 0.5,
+    safetyCarProbMultiplier: 0,
+    equalMachinery: false,
+    gridOrderMode: 'custom',
+    seed: 7777,
+    entries: [fastLeader, trailingCar],
+  });
+
+  const soloTime = soloRun.results[0].totalTimeSec;
+  const trailerResult = twoCarRun.results.find((r) => r.driverId === 'trailer')!;
+  // Grid offset is ~0.22s + minor RNG variance; with the old bug, phantom dirty air on Monaco
+  // added +0.6s/lap (~8-9s over 15 laps). Without phantom dirty air, difference stays small (<3s).
+  assert.ok(
+    Math.abs(trailerResult.totalTimeSec - soloTime) < 3.0,
+    `Expected trailing car in clean air to stay within 3s of solo time, got diff ${(trailerResult.totalTimeSec - soloTime).toFixed(2)}s`,
+  );
+});
+
+test('simulateRace dry pit strategies use distinct planned compounds', () => {
+  const preset = SIM_PRESETS.find((p) => p.id === '2026_grid')!;
+  const res = simulateRace({
+    mode: 'upcoming',
+    raceName: 'Dry Strategy Compound Check',
+    circuitId: 'bahrain',
+    laps: 50,
+    weather: 'dry',
+    trackTempC: 32,
+    tyreDegMultiplier: 1.0,
+    safetyCarProbMultiplier: 0,
+    equalMachinery: false,
+    gridOrderMode: 'custom',
+    seed: 20260501,
+    entries: preset.entries.slice(0, 6),
+  });
+
+  const finishersWithStops = res.results.filter((r) => r.status === 'Finished' && r.pitStops >= 1);
+  assert.ok(finishersWithStops.length > 0, '50-lap dry race should trigger pit stops');
+  for (const r of finishersWithStops) {
+    const distinct = new Set(r.stints);
+    assert.ok(
+      distinct.size >= 2,
+      `Expected ${r.driverName} to use at least 2 distinct dry compounds, got ${r.stints.join(' -> ')}`,
+    );
+  }
 });

@@ -1,4 +1,5 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -49,17 +50,44 @@ const CACHE_DIR = path.resolve(process.cwd(), '.cache', 'f1');
 
 fs.mkdirSync(CACHE_DIR, { recursive: true });
 
-// In-memory LRU-style cache + persistent disk cache
+// Bounded in-memory cache + persistent disk cache
+const MAX_MEM_CACHE_ENTRIES = 500;
 const memCache = new Map<string, { data: unknown; ts: number }>();
 const inflightRequests = new Map<string, Promise<unknown>>();
+
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
 
 // Simple sequential request queue for Jolpica to avoid HTTP 429 rate bursts
 let jolpicaQueue: Promise<void> = Promise.resolve();
 let lastJolpicaTs = 0;
 
 function cacheFilePath(key: string): string {
-  const safe = key.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return path.join(CACHE_DIR, `${safe}.json`);
+  let safe = key.replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (safe.length > 120) {
+    const hash = crypto.createHash('sha256').update(key).digest('hex').slice(0, 16);
+    safe = `${safe.slice(0, 100)}_${hash}`;
+  }
+  const resolved = path.resolve(CACHE_DIR, `${safe}.json`);
+  if (!resolved.startsWith(CACHE_DIR + path.sep)) {
+    throw new Error('Invalid cache path');
+  }
+  return resolved;
+}
+
+function setMemCache(key: string, data: unknown, ts = Date.now()): void {
+  if (memCache.has(key)) {
+    memCache.delete(key);
+  } else if (memCache.size >= MAX_MEM_CACHE_ENTRIES) {
+    const oldestKey = memCache.keys().next().value;
+    if (oldestKey !== undefined) memCache.delete(oldestKey);
+  }
+  memCache.set(key, { data, ts });
 }
 
 function readCache<T>(key: string, maxAgeMs: number): T | null {
@@ -73,7 +101,7 @@ function readCache<T>(key: string, maxAgeMs: number): T | null {
       const stat = fs.statSync(fp);
       if (Date.now() - stat.mtimeMs < maxAgeMs) {
         const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-        memCache.set(key, { data: parsed, ts: stat.mtimeMs });
+        setMemCache(key, parsed, stat.mtimeMs);
         return parsed as T;
       }
     }
@@ -84,7 +112,7 @@ function readCache<T>(key: string, maxAgeMs: number): T | null {
 }
 
 function writeCache(key: string, data: unknown): void {
-  memCache.set(key, { data, ts: Date.now() });
+  setMemCache(key, data);
   try {
     fs.writeFileSync(cacheFilePath(key), JSON.stringify(data));
   } catch {
@@ -125,13 +153,20 @@ async function fetchJolpica(endpoint: string, ttlMs = 1000 * 60 * 60 * 24 * 7): 
             continue;
           }
           if (!resp.ok) {
-            throw new Error(`Jolpica HTTP ${resp.status} for ${endpoint}`);
+            const err = new HttpError(resp.status, `Jolpica HTTP ${resp.status} for ${endpoint}`);
+            if (resp.status >= 400 && resp.status < 500) {
+              throw err;
+            }
+            throw err;
           }
           const json = await resp.json();
           writeCache(cacheKey, json);
           return json;
         } catch (err) {
           clearTimeout(timer);
+          if (err instanceof HttpError && err.status >= 400 && err.status < 500 && err.status !== 429) {
+            throw err;
+          }
           if (attempt === 2) throw err;
           await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
         }
@@ -445,7 +480,6 @@ async function fetchOpenF1RaceTelemetry(year: number, country: string): Promise<
     if (!Array.isArray(sessions) || sessions.length === 0) return null;
 
     const raceSession = sessions.find((s) => s.session_name === 'Race');
-    const qualiSession = sessions.find((s) => s.session_name === 'Qualifying');
     if (!raceSession?.session_key) return null;
 
     const c2 = new AbortController();
@@ -510,7 +544,6 @@ async function fetchOpenF1RaceTelemetry(year: number, country: string): Promise<
         s2Sec: avg(v.s2),
         s3Sec: avg(v.s3),
         topSpeedKph: v.speeds.length ? Math.max(...v.speeds) : undefined,
-        qualiLapSec: qualiSession ? undefined : undefined,
       };
     });
 
@@ -677,10 +710,11 @@ async function getDriverProfile(driverId: string): Promise<DriverProfile> {
 
   const rawDriver =
     driverInfoData?.MRData?.DriverTable?.Drivers?.[0] ||
-    allRaces[0]?.Results?.[0]?.Driver || { driverId: safeId };
-  const driver = mapDriver(rawDriver);
-
-  const champPosBySeason = new Map<number, { position: number; points: number }>();
+    allRaces[0]?.Results?.[0]?.Driver;
+  if (!rawDriver && allRaces.length === 0) {
+    throw new HttpError(404, `Driver "${safeId}" not found.`);
+  }
+  const driver = mapDriver(rawDriver || { driverId: safeId });
   const championships = countDriverChampionships(safeId);
 
   // Group results by season and by constructor stint
@@ -840,12 +874,9 @@ async function getDriverProfile(driverId: string): Promise<DriverProfile> {
         Math.max(-1.8, Math.min(2.4, (avgGrid - fieldMid) * spread * 1.03)).toFixed(3)
       );
       const paceDeltaVsMean = Number((raceDeltaVsMean * 0.58 + qualiDeltaVsMean * 0.42).toFixed(3));
-      const officialSt = champPosBySeason.get(yr);
       const cachedOverview = readCache<SeasonOverview>(`season_overview_${yr}_v1`, 1000 * 60 * 60 * 24 * 365);
       const cachedPos = cachedOverview?.driverStandings.find((d) => d.driver.driverId === safeId)?.position ?? null;
-      const championshipPosition = isDriverChampionInSeason(safeId, yr)
-        ? 1
-        : officialSt?.position ?? cachedPos;
+      const championshipPosition = isDriverChampionInSeason(safeId, yr) ? 1 : cachedPos;
 
       return {
         season: yr,
@@ -857,7 +888,7 @@ async function getDriverProfile(driverId: string): Promise<DriverProfile> {
         podiums: s.podiums,
         poles: s.poles,
         fastestLaps: s.fastestLaps,
-        points: officialSt ? Math.max(s.points, officialSt.points) : Number(s.points.toFixed(1)),
+        points: Number(s.points.toFixed(1)),
         bestFinish: s.bestFinish,
         championshipPosition,
         paceDeltaVsMean,
@@ -1065,11 +1096,17 @@ async function getConstructorProfile(constructorId: string): Promise<Constructor
       fetchJolpica(`constructors/${safeId}/races.json?limit=1`).catch(() => null),
     ]);
 
-  const rawInfo = infoData?.MRData?.ConstructorTable?.Constructors?.[0] || {
-    constructorId: safeId,
-    name: safeId,
-  };
-  const constructor = mapConstructor(rawInfo);
+  const rawInfo = infoData?.MRData?.ConstructorTable?.Constructors?.[0];
+  const rawActiveSeasons: any[] = seasonsData?.MRData?.SeasonTable?.Seasons || [];
+  if (!rawInfo && rawActiveSeasons.length === 0) {
+    throw new HttpError(404, `Constructor "${safeId}" not found.`);
+  }
+  const constructor = mapConstructor(
+    rawInfo || {
+      constructorId: safeId,
+      name: safeId,
+    }
+  );
 
   // Paginate drivers if > 100
   const rawDrivers: any[] = [...(driversPage1?.MRData?.DriverTable?.Drivers || [])];
@@ -1480,7 +1517,8 @@ async function startServer() {
       const profile = await getDriverProfile(driverId);
       res.json(profile);
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || `Failed to load driver ${driverId}` });
+      const status = err instanceof HttpError ? err.status : 500;
+      res.status(status).json({ error: err?.message || `Failed to load driver ${driverId}` });
     }
   });
 
@@ -1511,7 +1549,8 @@ async function startServer() {
       const profile = await getConstructorProfile(constructorId);
       res.json(profile);
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || `Failed to load constructor ${constructorId}` });
+      const status = err instanceof HttpError ? err.status : 500;
+      res.status(status).json({ error: err?.message || `Failed to load constructor ${constructorId}` });
     }
   });
 
@@ -1535,6 +1574,10 @@ async function startServer() {
     } catch (err: any) {
       res.status(500).json({ error: err?.message || 'Failed to load upcoming race data' });
     }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
   });
 
   // --- Vite Dev Middleware or Static Production Build ---

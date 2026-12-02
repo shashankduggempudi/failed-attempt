@@ -61,6 +61,7 @@ export function TeamsView({
   const [compareYear, setCompareYear] = useState<number>(compareSeasonInitial || 2026);
   const [seasonCars, setSeasonCars] = useState<CarModelSpec[]>([]);
   const [loadingCars, setLoadingCars] = useState(false);
+  const [carsError, setCarsError] = useState<string | null>(null);
   const [selectedCarIds, setSelectedCarIds] = useState<string[]>([]);
 
   const allYears = useMemo(() => {
@@ -77,13 +78,21 @@ export function TeamsView({
   }, [compareSeasonInitial]);
 
   useEffect(() => {
+    let cancelled = false;
     f1Api
       .getAllConstructors()
       .then((res) => {
-        setConstructors(res.constructors);
-        setLoadingList(false);
+        if (!cancelled) {
+          setConstructors(res.constructors);
+          setLoadingList(false);
+        }
       })
-      .catch(() => setLoadingList(false));
+      .catch(() => {
+        if (!cancelled) setLoadingList(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -122,6 +131,7 @@ export function TeamsView({
     if (mode !== 'compare') return;
     let cancelled = false;
     setLoadingCars(true);
+    setCarsError(null);
     f1Api
       .getSeasonCars(compareYear)
       .then((res) => {
@@ -131,9 +141,11 @@ export function TeamsView({
           setLoadingCars(false);
         }
       })
-      .catch(() => {
+      .catch((err) => {
         if (!cancelled) {
           setSeasonCars([]);
+          setSelectedCarIds([]);
+          setCarsError(err instanceof Error ? err.message : 'Unable to load car telemetry models.');
           setLoadingCars(false);
         }
       });
@@ -238,8 +250,13 @@ export function TeamsView({
                   <span>{profile.constructor.nationality || 'International'}</span>
                   <span aria-hidden="true">·</span>
                   <span>
-                    Active {profile.careerStats.firstSeason}–{profile.careerStats.lastSeason} (
-                    {profile.careerStats.seasonsActive} seasons)
+                    {profile.careerStats.firstSeason > 0
+                      ? profile.careerStats.firstSeason === profile.careerStats.lastSeason
+                        ? `Active ${profile.careerStats.firstSeason}`
+                        : `Active ${profile.careerStats.firstSeason}–${profile.careerStats.lastSeason}`
+                      : 'Active'}{' '}
+                    ({profile.careerStats.seasonsActive}{' '}
+                    {profile.careerStats.seasonsActive === 1 ? 'season' : 'seasons'})
                   </span>
                 </div>
                 <h1 className="text-3xl font-semibold tracking-tight text-ink mt-1.5">
@@ -480,6 +497,14 @@ export function TeamsView({
             {loadingCars ? (
               <div className="py-6 text-center text-sm text-muted">
                 Computing {compareYear} chassis telemetry models…
+              </div>
+            ) : carsError ? (
+              <div className="py-6 text-center text-sm text-rose-500">
+                {carsError}
+              </div>
+            ) : seasonCars.length === 0 ? (
+              <div className="py-6 text-center text-sm text-muted">
+                No constructor chassis records available for {compareYear}.
               </div>
             ) : (
               <div className="flex flex-wrap gap-2">

@@ -423,13 +423,15 @@ export function CircuitReplayCanvas({
 
   const markers = React.useMemo(() => {
     if (!snapshot || !pathRef.current || totalLen <= 0) return [];
+    const liveLen = pathRef.current.getTotalLength() || totalLen;
+    if (liveLen <= 0) return [];
     const active = snapshot.standings.filter((s) => !s.retired).slice(0, 12);
     return active.map((st, idx) => {
       // Position cars smoothly along track based on lap progress and gap to leader
       const lapPhase = (snapshot.lap * 0.23) % 1;
       const gapFrac = Math.min(0.82, st.gapToLeaderSec / Math.max(55, circuit.baseLapSec));
       const frac = ((lapPhase - gapFrac) % 1 + 1) % 1;
-      const pt = pathRef.current!.getPointAtLength(frac * totalLen);
+      const pt = pathRef.current!.getPointAtLength(Math.min(liveLen, frac * liveLen));
       return {
         slotId: st.slotId,
         code: st.code,
@@ -439,7 +441,7 @@ export function CircuitReplayCanvas({
         color: colorMap.get(st.slotId) || '#e10600',
       };
     });
-  }, [snapshot, totalLen, circuit.baseLapSec, colorMap]);
+  }, [snapshot, totalLen, circuit.svgPath, circuit.baseLapSec, colorMap]);
 
   return (
     <div className="relative bg-elevated/60 border border-line rounded-lg p-4">
@@ -541,14 +543,23 @@ export function LapPositionChart({
   const yFor = (pos: number) =>
     padT + ((Math.min(yDomainMax, Math.max(1, pos)) - 1) / Math.max(1, yDomainMax - 1)) * plotH;
 
-  // Compute collision-free right-side label Y positions
+  // Compute collision-free right-side label Y positions clamped within [padT, height - padB - 2]
   const labelPositions: number[] = [];
   const minLabelGap = 15;
+  const maxLabelY = height - padB - 2;
   tracked.forEach((driver, idx) => {
     const rawY = yFor(driver.position);
     const prevY = idx > 0 ? labelPositions[idx - 1] : -999;
     labelPositions.push(Math.max(rawY, prevY + minLabelGap));
   });
+  if (labelPositions.length > 0 && labelPositions[labelPositions.length - 1] > maxLabelY) {
+    labelPositions[labelPositions.length - 1] = maxLabelY;
+    for (let i = labelPositions.length - 2; i >= 0; i--) {
+      if (labelPositions[i] > labelPositions[i + 1] - minLabelGap) {
+        labelPositions[i] = Math.max(padT, labelPositions[i + 1] - minLabelGap);
+      }
+    }
+  }
 
   const gridTicks = Array.from(new Set([1, Math.ceil(yDomainMax / 2), yDomainMax]));
 

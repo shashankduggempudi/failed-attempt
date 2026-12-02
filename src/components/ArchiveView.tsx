@@ -33,17 +33,22 @@ export function ArchiveView({
   const [selectedRound, setSelectedRound] = useState<number | null>(null);
   const [raceDetail, setRaceDetail] = useState<RaceDetail | null>(null);
   const [loadingRace, setLoadingRace] = useState<boolean>(false);
+  const [raceError, setRaceError] = useState<string | null>(null);
   const [raceSubTab, setRaceSubTab] = useState<'classification' | 'qualifying' | 'telemetry'>(
     'classification'
   );
 
   useEffect(() => {
+    let cancelled = false;
     f1Api
       .getSeasons()
       .then((res) => {
-        if (res.seasons.length > 0) setSeasons(res.seasons);
+        if (!cancelled && res.seasons.length > 0) setSeasons(res.seasons);
       })
       .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -52,6 +57,7 @@ export function ArchiveView({
     setSeasonError(null);
     setSelectedRound(null);
     setRaceDetail(null);
+    setRaceError(null);
 
     f1Api
       .getSeasonOverview(selectedYear)
@@ -73,20 +79,39 @@ export function ArchiveView({
     };
   }, [selectedYear]);
 
-  const handleOpenRace = (round: number) => {
-    setSelectedRound(round);
-    setRaceSubTab('classification');
+  useEffect(() => {
+    if (selectedRound === null) {
+      setRaceDetail(null);
+      setRaceError(null);
+      setLoadingRace(false);
+      return;
+    }
+    let cancelled = false;
     setLoadingRace(true);
     setRaceDetail(null);
+    setRaceError(null);
     f1Api
-      .getRaceDetail(selectedYear, round)
+      .getRaceDetail(selectedYear, selectedRound)
       .then((detail) => {
-        setRaceDetail(detail);
-        setLoadingRace(false);
+        if (!cancelled) {
+          setRaceDetail(detail);
+          setLoadingRace(false);
+        }
       })
-      .catch(() => {
-        setLoadingRace(false);
+      .catch((err) => {
+        if (!cancelled) {
+          setRaceError(err instanceof Error ? err.message : 'Unable to load race detail.');
+          setLoadingRace(false);
+        }
       });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedYear, selectedRound]);
+
+  const handleOpenRace = (round: number) => {
+    setRaceSubTab('classification');
+    setSelectedRound(round);
   };
 
   const completedRacesCount = useMemo(
@@ -180,7 +205,9 @@ export function ArchiveView({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="p-4 rounded-lg bg-surface border border-line">
               <div className="text-xs text-muted">
-                {selectedYear >= 2026 ? 'Championship Leader' : 'World Drivers’ Champion'}
+                {completedRacesCount < overview.races.length
+                  ? 'Championship Leader'
+                  : 'World Drivers’ Champion'}
               </div>
               {topDriver ? (
                 <button
@@ -193,7 +220,7 @@ export function ArchiveView({
                   </div>
                   <div className="text-xs text-muted font-mono tabular-nums mt-0.5">
                     {topDriver.points} pts · {topDriver.wins} wins ·{' '}
-                    {topDriver.constructors[0]?.name || '—'}
+                    {topDriver.constructors[topDriver.constructors.length - 1]?.name || '—'}
                   </div>
                 </button>
               ) : (
@@ -205,7 +232,7 @@ export function ArchiveView({
               <div className="text-xs text-muted">
                 {selectedYear < 1958
                   ? 'Leading Constructor (Pre-WCC)'
-                  : selectedYear >= 2026
+                  : completedRacesCount < overview.races.length
                     ? 'Constructors’ Leader'
                     : 'Constructors’ Champion'}
               </div>
@@ -554,6 +581,10 @@ export function ArchiveView({
                       </div>
                     </div>
                   )}
+                </div>
+              ) : raceError ? (
+                <div className="p-8 rounded-lg bg-surface border border-line text-center text-sm text-rose-500">
+                  {raceError}
                 </div>
               ) : (
                 <div className="p-8 rounded-lg bg-surface border border-line text-center text-sm text-muted">

@@ -6,6 +6,7 @@ import {
   computeRaceTelemetry,
   formatLapTime,
   formatPaceDelta,
+  formatRaceTime,
   parseLapTimeToSeconds,
 } from './paceEngine';
 
@@ -16,9 +17,13 @@ test('parseLapTimeToSeconds parses standard F1 lap times', () => {
   assert.equal(parseLapTimeToSeconds('invalid'), null);
 });
 
-test('formatLapTime and formatPaceDelta render precise tabular strings', () => {
+test('formatLapTime, formatRaceTime, and formatPaceDelta render precise tabular strings without rollover bugs', () => {
   assert.equal(formatLapTime(84.312), '1:24.312');
   assert.equal(formatLapTime(61.005), '1:01.005');
+  assert.equal(formatLapTime(59.9996), '1:00.000');
+  assert.equal(formatLapTime(119.9996), '2:00.000');
+  assert.equal(formatRaceTime(119.9996), '2:00.000');
+  assert.equal(formatRaceTime(3599.9996), '1:00:00.000');
   assert.equal(formatPaceDelta(-0.412), '-0.412s');
   assert.equal(formatPaceDelta(0.275), '+0.275s');
   assert.equal(formatPaceDelta(0), '±0.000s');

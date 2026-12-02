@@ -46,13 +46,21 @@ export function DriversView({
   const [profileError, setProfileError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     f1Api
       .getAllDrivers()
       .then((res) => {
-        setDrivers(res.drivers);
-        setLoadingList(false);
+        if (!cancelled) {
+          setDrivers(res.drivers);
+          setLoadingList(false);
+        }
       })
-      .catch(() => setLoadingList(false));
+      .catch(() => {
+        if (!cancelled) setLoadingList(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -153,8 +161,12 @@ export function DriversView({
                   )}
                   <span aria-hidden="true">·</span>
                   <span>
-                    Active {profile.careerStats.firstSeason}–{profile.careerStats.lastSeason} (
-                    {profile.careerStats.seasonsCount}{' '}
+                    {profile.careerStats.firstSeason > 0
+                      ? profile.careerStats.firstSeason === profile.careerStats.lastSeason
+                        ? `Active ${profile.careerStats.firstSeason}`
+                        : `Active ${profile.careerStats.firstSeason}–${profile.careerStats.lastSeason}`
+                      : 'Active'}{' '}
+                    ({profile.careerStats.seasonsCount}{' '}
                     {profile.careerStats.seasonsCount === 1 ? 'season' : 'seasons'})
                   </span>
                 </div>

@@ -35,12 +35,14 @@ export function parseLapTimeToSeconds(timeStr?: string | null): number | null {
  */
 export function formatLapTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '—';
-  const mins = Math.floor(seconds / 60);
-  const rem = seconds - mins * 60;
+  const totalMs = Math.round(seconds * 1000);
+  const mins = Math.floor(totalMs / 60000);
+  const remMs = totalMs % 60000;
+  const secsStr = (remMs / 1000).toFixed(3);
   if (mins > 0) {
-    return `${mins}:${rem.toFixed(3).padStart(6, '0')}`;
+    return `${mins}:${secsStr.padStart(6, '0')}`;
   }
-  return `${rem.toFixed(3)}s`;
+  return `${secsStr}s`;
 }
 
 /**
@@ -59,13 +61,15 @@ export function formatPaceDelta(deltaSec: number): string {
  */
 export function formatRaceTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds <= 0) return '—';
-  const hrs = Math.floor(seconds / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
-  const secs = seconds % 60;
+  const totalMs = Math.round(seconds * 1000);
+  const hrs = Math.floor(totalMs / 3600000);
+  const mins = Math.floor((totalMs % 3600000) / 60000);
+  const remMs = totalMs % 60000;
+  const secsStr = (remMs / 1000).toFixed(3).padStart(6, '0');
   if (hrs > 0) {
-    return `${hrs}:${String(mins).padStart(2, '0')}:${secs.toFixed(3).padStart(6, '0')}`;
+    return `${hrs}:${String(mins).padStart(2, '0')}:${secsStr}`;
   }
-  return `${mins}:${secs.toFixed(3).padStart(6, '0')}`;
+  return `${mins}:${secsStr}`;
 }
 
 /**

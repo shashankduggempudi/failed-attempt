@@ -10,19 +10,32 @@ import type {
 } from '../types/f1';
 
 const clientCache = new Map<string, unknown>();
+const inflightRequests = new Map<string, Promise<unknown>>();
 
 async function fetchJson<T>(url: string): Promise<T> {
   if (clientCache.has(url)) {
     return clientCache.get(url) as T;
   }
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    const body = await resp.json().catch(() => ({}));
-    throw new Error(body.error || `Request failed (${resp.status})`);
+  const existing = inflightRequests.get(url);
+  if (existing) {
+    return existing as Promise<T>;
   }
-  const data = (await resp.json()) as T;
-  clientCache.set(url, data);
-  return data;
+
+  const req = (async () => {
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      const body = await resp.json().catch(() => ({}));
+      throw new Error(body.error || `Request failed (${resp.status})`);
+    }
+    const data = (await resp.json()) as T;
+    clientCache.set(url, data);
+    return data;
+  })().finally(() => {
+    inflightRequests.delete(url);
+  });
+
+  inflightRequests.set(url, req);
+  return req;
 }
 
 export const f1Api = {

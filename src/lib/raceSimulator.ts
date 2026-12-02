@@ -54,6 +54,7 @@ interface InternalCarState {
   pitStops: number;
   stints: TyreCompound[];
   plannedPitLaps: number[];
+  plannedNextCompounds: TyreCompound[];
   retired: boolean;
   status: string;
 }
@@ -149,7 +150,7 @@ function planDryStrategy(
   return {
     start: startMed ? 'MEDIUM' : 'SOFT',
     pitLaps: [p1],
-    nextCompounds: [startMed ? 'HARD' : 'HARD'],
+    nextCompounds: [startMed ? 'HARD' : 'MEDIUM'],
   };
 }
 
@@ -202,17 +203,21 @@ function runSingleSimulation(
     const gridPos = idx + 1;
     let startCompound: TyreCompound;
     let plannedPitLaps: number[] = [];
+    let plannedNextCompounds: TyreCompound[] = [];
 
     if (initialWeather === 'Heavy Rain') {
       startCompound = 'WET';
       plannedPitLaps = totalLaps > 40 ? [Math.round(totalLaps * 0.5)] : [];
+      plannedNextCompounds = plannedPitLaps.length ? ['WET'] : [];
     } else if (initialWeather === 'Light Rain') {
       startCompound = 'INTER';
       plannedPitLaps = totalLaps > 35 ? [Math.round(totalLaps * 0.48)] : [];
+      plannedNextCompounds = plannedPitLaps.length ? ['INTER'] : [];
     } else {
       const strat = planDryStrategy(totalLaps, circuit, config.tyreDegMultiplier, rng);
       startCompound = strat.start;
       plannedPitLaps = strat.pitLaps;
+      plannedNextCompounds = strat.nextCompounds;
     }
 
     return {
@@ -227,6 +232,7 @@ function runSingleSimulation(
       pitStops: 0,
       stints: [startCompound],
       plannedPitLaps,
+      plannedNextCompounds,
       retired: false,
       status: 'Finished',
     };
@@ -293,10 +299,11 @@ function runSingleSimulation(
     const fuelEffect = (totalLaps - lap) * 0.032; // Lighter car = faster laps later
     const tempEffect = (config.trackTempC - 30) * 0.012;
 
-    // Sort current order before evaluating traffic/overtaking on this lap
+    // Sort current order and snapshot pre-lap cumulative times before processing this lap
     const activeBefore = states
       .filter((s) => !s.retired)
       .sort((a, b) => a.totalTimeSec - b.totalTimeSec);
+    const prevTotalTimeBySlot = new Map(activeBefore.map((s) => [s.entry.slotId, s.totalTimeSec]));
     const prevLeaderId = activeBefore[0]?.entry.slotId;
 
     for (let rankIdx = 0; rankIdx < activeBefore.length; rankIdx++) {
@@ -331,6 +338,7 @@ function runSingleSimulation(
         (weather === 'Light Rain' && car.compound !== 'INTER') ||
         (weather === 'Heavy Rain' && car.compound !== 'WET');
 
+      const plannedIdx = car.plannedPitLaps.indexOf(lap);
       if (wrongTyreForWeather && lap < totalLaps) {
         pitThisLap = true;
         nextCompound =
@@ -342,17 +350,18 @@ function runSingleSimulation(
                 ? 'SOFT'
                 : 'MEDIUM';
       } else if (
-        car.plannedPitLaps.includes(lap) &&
+        plannedIdx !== -1 &&
         lap < totalLaps - 2 &&
         weather === 'Dry'
       ) {
         pitThisLap = true;
         nextCompound =
-          car.compound === 'SOFT'
+          car.plannedNextCompounds[plannedIdx] ||
+          (car.compound === 'SOFT'
             ? 'MEDIUM'
             : car.compound === 'MEDIUM'
               ? 'HARD'
-              : 'MEDIUM';
+              : 'MEDIUM');
       } else if (
         isSafetyCar &&
         car.tyreAge >= 12 &&
@@ -401,16 +410,20 @@ function runSingleSimulation(
         lap1Penalty +
         lapNoise;
 
-      // Dirty air / overtaking friction when close behind the car ahead
+      // Dirty air / overtaking friction when entering the lap within 1.1s behind a non-retired car ahead
       if (!isSafetyCar && rankIdx > 0) {
         const carAhead = activeBefore[rankIdx - 1];
-        const gapBefore = car.totalTimeSec - carAhead.totalTimeSec;
-        if (gapBefore < 1.1 && lapTime < carAhead.lastLapSec) {
-          const paceAdv = carAhead.lastLapSec - lapTime;
-          const requiredAdv = 0.22 + circuit.overtakingDifficulty * 0.95;
-          if (paceAdv < requiredAdv) {
-            // Held up behind slower car
-            lapTime = carAhead.lastLapSec + 0.08 + rng() * 0.15;
+        if (!carAhead.retired) {
+          const prevSelf = prevTotalTimeBySlot.get(car.entry.slotId) ?? car.totalTimeSec;
+          const prevAhead = prevTotalTimeBySlot.get(carAhead.entry.slotId) ?? carAhead.totalTimeSec;
+          const gapBefore = prevSelf - prevAhead;
+          if (gapBefore >= 0 && gapBefore < 1.1 && lapTime < carAhead.lastLapSec) {
+            const paceAdv = carAhead.lastLapSec - lapTime;
+            const requiredAdv = 0.22 + circuit.overtakingDifficulty * 0.95;
+            if (paceAdv < requiredAdv) {
+              // Held up behind slower car
+              lapTime = carAhead.lastLapSec + 0.08 + rng() * 0.15;
+            }
           }
         }
       }
@@ -557,24 +570,29 @@ export function simulateRace(config: SimConfig): SimResult {
 
   const primary = runSingleSimulation(normalizedConfig, circuit, normalizedConfig.seed, true);
 
-  // Fast Monte Carlo probability ensemble (36 trials)
+  // Fast Monte Carlo probability ensemble (36 total trials including primary draw)
   const trials = 36;
   const winCounts = new Map<string, number>();
   const podiumCounts = new Map<string, number>();
 
-  for (let t = 0; t < trials; t++) {
-    const trialSeed = normalizedConfig.seed + (t + 1) * 7919;
-    const trial = runSingleSimulation(normalizedConfig, circuit, trialSeed, false);
-    const w = trial.ordered[0];
+  const recordOutcome = (ordered: InternalCarState[]) => {
+    const w = ordered[0];
     if (w && !w.retired) {
       winCounts.set(w.entry.slotId, (winCounts.get(w.entry.slotId) || 0) + 1);
     }
-    for (let p = 0; p < Math.min(3, trial.ordered.length); p++) {
-      const dr = trial.ordered[p];
+    for (let p = 0; p < Math.min(3, ordered.length); p++) {
+      const dr = ordered[p];
       if (dr && !dr.retired) {
         podiumCounts.set(dr.entry.slotId, (podiumCounts.get(dr.entry.slotId) || 0) + 1);
       }
     }
+  };
+
+  recordOutcome(primary.ordered);
+  for (let t = 0; t < trials - 1; t++) {
+    const trialSeed = normalizedConfig.seed + (t + 1) * 7919;
+    const trial = runSingleSimulation(normalizedConfig, circuit, trialSeed, false);
+    recordOutcome(trial.ordered);
   }
 
   const leaderTime = primary.ordered[0]?.totalTimeSec || 0;
